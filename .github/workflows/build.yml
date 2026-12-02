@@ -200,7 +200,7 @@ jobs:
         run: npm test
 
       - name: Package
-        run: npx electron-builder ${{ matrix.flags }} --publish never -c.extraMetadata.version="$APP_VERSION"
+        run: npx electron-builder ${{ matrix.flags }} --publish never -c.extraMetadata.version="$APP_VERSION" -c.extraMetadata.updateRepo="$GITHUB_REPOSITORY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -283,6 +283,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # One checksum list for every file: `fetch update` (the hub),
+          # install.sh and `fetch-desktop update` all check against it.
+          (cd out && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
           gh release create "v$APP_VERSION" out/* \
             --title "Fetch $APP_VERSION" \
             --notes "$(git log -1 --pretty=%s)"

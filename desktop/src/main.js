@@ -46,7 +46,13 @@ let registeredHotkey = '';
 // sees this and steps aside (see handOver).
 const me = { version: app.getVersion(), exe: process.env.APPIMAGE || process.execPath };
 
-if (!app.requestSingleInstanceLock(me)) {
+// `fetch-desktop update` is a command, not a window: it runs on its own and
+// never takes the single-instance lock, so a copy in the tray doesn't notice.
+const command = process.argv.slice(app.isPackaged ? 1 : 2).find((a) => !a.startsWith('-'));
+
+if (command === 'update') {
+  require('./update').cli(app, process.argv);
+} else if (!app.requestSingleInstanceLock(me)) {
   // Another copy is running; it receives our arguments (see 'second-instance').
   app.quit();
 } else {
@@ -95,6 +101,7 @@ function start() {
 
 // `fetch --throw` opens the Throw box, `--settings` the settings, `--hidden`
 // starts quietly in the tray (used at login). No flag opens the full window.
+// (`fetch-desktop update` is handled before any of this; see the top.)
 function handleArgs(argv, { atLaunch = false } = {}) {
   if (argv.includes('--throw')) showQuick();
   else if (argv.includes('--settings')) showSettings();

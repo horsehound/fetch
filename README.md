@@ -142,6 +142,8 @@ Download the build for your system from the latest [release](../../releases/late
 | Debian, Ubuntu | `Fetch-desktop-linux-amd64.deb` | `sudo apt install ./Fetch-desktop-linux-amd64.deb` |
 | Other Linux | `Fetch-desktop-linux-x86_64.AppImage` | `chmod +x` it and run it. |
 
+To update later, run `fetch-desktop update` (or `fetch-desktop update -check` to only look). It downloads the newest release for however you installed it (pacman, apt, AppImage, the Windows installer or the Mac app), checks it against the release's `SHA256SUMS`, installs it (asking for your password where the package manager needs root) and restarts Fetch in the tray. On Windows the result shows in a small window, since the app has no console.
+
 The warnings on Windows and macOS are there because the builds aren't signed with a paid developer certificate.
 
 On first start, Settings opens: paste a pairing link, or set up the hub if this is the first device. After that the app sits in the tray:

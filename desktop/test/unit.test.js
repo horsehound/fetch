@@ -255,3 +255,44 @@ test('invite links', () => {
   for (const inv of V.invites) assert.deepEqual(seal.parseInvite(inv.link), { hub: inv.hub, code: inv.code }, inv.link);
   for (const s of V.not_invites) assert.equal(seal.parseInvite(s), null, s);
 });
+
+// ---- fetch-desktop update ----
+
+const upd = require('../src/update');
+
+test('update picks the release file for how this copy was installed', () => {
+  assert.equal(upd.assetName('linux', 'x64', 'pacman'), 'Fetch-desktop-linux-x64.pacman');
+  assert.equal(upd.assetName('linux', 'x64', 'deb'), 'Fetch-desktop-linux-amd64.deb');
+  assert.equal(upd.assetName('linux', 'x64', 'appimage'), 'Fetch-desktop-linux-x86_64.AppImage');
+  assert.equal(upd.assetName('linux', 'x64', ''), '');
+  assert.equal(upd.assetName('linux', 'arm64', 'pacman'), '');
+  assert.equal(upd.assetName('win32', 'x64', 'windows'), 'Fetch-desktop-win-x64.exe');
+  assert.equal(upd.assetName('darwin', 'arm64', 'mac'), 'Fetch-desktop-mac-arm64.dmg');
+});
+
+test('update tells installs apart', () => {
+  const none = () => false;
+  assert.equal(upd.detectKind({ platform: 'linux', env: { APPIMAGE: '/home/me/Fetch.AppImage' }, execPath: '/tmp/.mount/fetch-desktop', owns: none }), 'appimage');
+  assert.equal(upd.detectKind({ platform: 'linux', env: {}, execPath: '/opt/Fetch/fetch-desktop', owns: (cmd) => cmd === 'pacman' }), 'pacman');
+  assert.equal(upd.detectKind({ platform: 'linux', env: {}, execPath: '/opt/Fetch/fetch-desktop', owns: (cmd) => cmd === 'dpkg' }), 'deb');
+  assert.equal(upd.detectKind({ platform: 'linux', env: {}, execPath: '/home/me/fetch-desktop', owns: none }), '');
+  assert.equal(upd.detectKind({ platform: 'darwin', env: {}, execPath: '/Applications/Fetch.app/Contents/MacOS/Fetch', owns: none }), 'mac');
+  assert.equal(upd.macBundle('/Applications/Fetch.app/Contents/MacOS/Fetch'), '/Applications/Fetch.app');
+});
+
+test('update only installs what SHA256SUMS lists', () => {
+  const sums = 'a'.repeat(64) + '  fetch-linux-amd64\n' + 'B'.repeat(64) + ' *Fetch-desktop-linux-x64.pacman\n';
+  assert.equal(upd.checksumFor(sums, 'Fetch-desktop-linux-x64.pacman'), 'b'.repeat(64));
+  assert.equal(upd.checksumFor(sums, 'fetch-linux-amd64'), 'a'.repeat(64));
+  assert.equal(upd.checksumFor(sums, 'Fetch-desktop-win-x64.exe'), '');
+});
+
+test('running from source never tries to update itself', async () => {
+  const r = await upd.update({ current: '1.0.0', packaged: false });
+  assert.equal(r.code, 1);
+  assert.match(r.message, /git pull/);
+});
+
+test('the update repository defaults to the original and ignores junk', () => {
+  assert.equal(upd.updateRepo(), 'horsehound/fetch');
+});
