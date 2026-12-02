@@ -141,6 +141,11 @@
   footer { margin-top: 28px; font: 12px/1.7 var(--mono); color: var(--muted); text-align: center; }
   footer button { border: 0; background: none; padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 3px; }
   footer button:hover { color: var(--lime); }
+  footer select {
+    font: inherit; color: var(--fg); background: var(--inset); border: 1px solid var(--line);
+    border-radius: 6px; padding: 1px 4px; cursor: pointer;
+  }
+  footer select:hover { border-color: var(--lime); }
 
   .toast {
     position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
@@ -218,7 +223,7 @@
   <div class="empty" id="empty" hidden><b>Nothing here yet</b>Send something from any device and it shows up on all of them.</div>
 
   <footer>
-    <div id="policy"></div>
+    <div><label for="keep">Unpinned items are deleted for good after</label> <select id="keep" title="Pinned items always stay. This applies to every device on this feed."></select><span id="usage"></span></div>
     <div>End-to-end encrypted · key <span id="footFp"></span></div>
     <div>This device shows up as <button id="rename" type="button"></button> · <button id="clear" type="button">Clear unpinned</button><span id="unpairWrap"> · <button id="unpair" type="button">Unpair this browser</button></span><span id="leaveWrap" hidden> · <button id="leave" type="button">Delete my space…</button></span></div>
     <div id="hostLine" hidden>You run this hub · <button id="invite" type="button">Invite someone</button></div>

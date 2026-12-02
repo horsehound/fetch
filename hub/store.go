@@ -33,6 +33,12 @@ type Store struct {
 	mu    sync.RWMutex
 	items []Item // newest first
 	check string // key fingerprint, set by the first device
+	keep  *int64 // how long unpinned items stay, in seconds; nil = the hub's default, 0 = forever
+}
+
+// settingsFile is what a feed's own devices chose, kept next to its index.
+type settingsFile struct {
+	KeepSeconds *int64 `json:"keep_seconds,omitempty"`
 }
 
 type vaultFile struct {
@@ -50,6 +56,12 @@ func OpenStore(dir string) (*Store, error) {
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
+	}
+	if b, err := os.ReadFile(s.settingsPath()); err == nil {
+		var st settingsFile
+		if json.Unmarshal(b, &st) == nil && st.KeepSeconds != nil && *st.KeepSeconds >= 0 {
+			s.keep = st.KeepSeconds
+		}
 	}
 	if b, err := os.ReadFile(s.vaultPath()); err == nil {
 		var v vaultFile
@@ -91,6 +103,7 @@ func OpenStore(dir string) (*Store, error) {
 
 func (s *Store) indexPath() string     { return filepath.Join(s.dir, "index.json") }
 func (s *Store) vaultPath() string     { return filepath.Join(s.dir, "vault.json") }
+func (s *Store) settingsPath() string  { return filepath.Join(s.dir, "settings.json") }
 func (s *Store) Path(id string) string { return filepath.Join(s.dir, "files", id) }
 
 func writeAtomic(path string, v any) error {
@@ -212,6 +225,34 @@ func (s *Store) Clear() (int, error) {
 func (s *Store) Expire(ttl time.Duration) (int, error) {
 	cutoff := time.Now().Add(-ttl).UnixMilli()
 	return s.removeWhere(func(it Item) bool { return !it.Pinned && it.Created < cutoff })
+}
+
+// Keep is how long this feed's devices want unpinned items kept, and whether
+// they chose at all (if not, the hub's default applies). 0 means forever.
+func (s *Store) Keep() (time.Duration, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.keep == nil {
+		return 0, false
+	}
+	return time.Duration(*s.keep) * time.Second, true
+}
+
+// SetKeep records how long unpinned items stay; nil goes back to the hub's
+// default.
+func (s *Store) SetKeep(d *time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d == nil {
+		s.keep = nil
+		if err := os.Remove(s.settingsPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	secs := int64(*d / time.Second)
+	s.keep = &secs
+	return writeAtomic(s.settingsPath(), settingsFile{KeepSeconds: &secs})
 }
 
 func (s *Store) SetPinned(id string, on bool) (bool, error) {

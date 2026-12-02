@@ -370,6 +370,22 @@ final class FeedModel: ObservableObject {
         return UIImage(cgImage: cgImage)
     }
 
+    // MARK: how long things stay
+
+    /// What the hub says about how long unpinned items stay, or nil if it can't be asked.
+    func retention() async -> Retention? {
+        try? await client?.retention()
+    }
+
+    /// Changes it for every device on this feed.
+    func setRetention(hours: Double) async throws -> Retention {
+        guard let client else { throw HubError.notSetUp }
+        let result = try await client.setRetention(hours: hours)
+        flash(hours > 0 ? "Unpinned items now stay \(Retention.label(hours))" : "Unpinned items now stay until you delete them")
+        await refresh()
+        return result
+    }
+
     private func flash(_ message: String) {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         toast = message

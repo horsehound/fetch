@@ -250,6 +250,33 @@ class HubClient(
         perform(request("api/items").delete().build()) {}
     }
 
+    // ---- how long things stay ----
+
+    suspend fun retention(): Retention = perform(request("api/info").build()) { response ->
+        try {
+            Retention.parse(response.body!!.string())
+        } catch (e: Json.Invalid) {
+            throw HubError.NotAHub()
+        }
+    }
+
+    /** Changes how long unpinned items stay, for every device on this feed; 0 = until deleted. */
+    suspend fun setRetention(hours: Double): Retention {
+        val body = "{\"ttl_hours\":$hours}".toRequestBody(JSON)
+        return try {
+            perform(request("api/settings").put(body).build()) { response ->
+                try {
+                    Retention.parse(response.body!!.string())
+                } catch (e: Json.Invalid) {
+                    throw HubError.NotAHub()
+                }
+            }
+        } catch (e: HubError.Server) {
+            if (e.code == 404 || e.code == 405) throw HubError.Server(e.code, "Update the hub to change this.")
+            throw e
+        }
+    }
+
     // ---- plumbing ----
 
     private fun request(path: String, vararg query: Pair<String, String>): Request.Builder {

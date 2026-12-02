@@ -18,7 +18,7 @@ The parts:
 - **iPhone app** (`Sources/`, `Share/`): the feed, a Paste button, a photo picker, and "Fetch" in the share sheet.
 - **Android app** (`android/`): the same app for Android phones.
 
-Unpinned items delete themselves after 7 days. Pin what you want to keep.
+Unpinned items delete themselves after 7 days, for good: there's no trash. Pin what you want to keep, or change the time under **Unpinned items** in the app's settings (or the select at the bottom of the web page), anywhere from an hour to never. It's one setting for the whole feed, so every device follows it.
 
 Shell commands and code are recognised, with their language, and shown as highlighted code blocks on every device.
 
@@ -71,7 +71,7 @@ The image (`ghcr.io/horsehound/fetch`, for amd64 and arm64) comes with every rel
 | `-addr` / `FETCH_ADDR` | `:8787` | where to listen |
 | `-data` / `FETCH_DATA` | `./data` | where the feed is stored |
 | `-token` / `FETCH_TOKEN` | generated | your own token, at least 12 characters |
-| `-ttl` / `FETCH_TTL` | `168h` | how long unpinned items live; `0` keeps everything |
+| `-ttl` / `FETCH_TTL` | `168h` | how long unpinned items live unless a feed picks its own time in settings; `0` keeps everything. Guest spaces can only pick up to this |
 | `-max-mb` / `FETCH_MAX_MB` | `500` | largest upload |
 | `-mode` / `FETCH_MODE` | `invite` | who else may make a space here: `invite` (with a code from you), `public` (anyone) or `private` (nobody); see [Sharing your hub](#sharing-your-hub) |
 | `-space-mb` / `FETCH_SPACE_MB` | `500` | storage for each space you hand out; `0` for no limit. Your own feed has none |
@@ -263,7 +263,8 @@ Everything is HTTP with `Authorization: Bearer <token>`, and every item is encry
 | `DELETE /api/items` | delete everything unpinned |
 | `GET`, `PUT`, `DELETE /api/vault` | the check value of the key, to tell matching devices apart; `DELETE` starts over |
 | `GET /api/events` | server-sent events; a `data:` line means the feed changed |
-| `GET /api/info` | version, item lifetime, upload limit, and this space's storage limit and use |
+| `GET /api/info` | version, item lifetime (`ttl_hours`, plus the hub's default and this space's maximum), upload limit, and this space's storage limit and use |
+| `PUT /api/settings` | `{"ttl_hours": 72}` changes how long unpinned items stay in this space (`0` = forever, `null` = the hub's default); older items go at once |
 | `GET /api/hub` | no token needed: the mode, so an app knows whether it can make a space |
 | `POST /api/spaces` | no token needed: `{"invite": "<code>"}` (or none on a public hub) makes a space and returns its token |
 | `DELETE /api/space` | delete your own space and everything in it |

@@ -78,7 +78,7 @@ func runServe(args []string) {
 	addr := fs.String("addr", envOr("FETCH_ADDR", ":8787"), "listen address")
 	dir := fs.String("data", envOr("FETCH_DATA", "./data"), "data directory")
 	token := fs.String("token", os.Getenv("FETCH_TOKEN"), "your own access token (generated and saved if empty)")
-	ttl := fs.Duration("ttl", envDuration("FETCH_TTL", 7*24*time.Hour), "delete unpinned items after this long (0 = keep forever)")
+	ttl := fs.Duration("ttl", envDuration("FETCH_TTL", 7*24*time.Hour), "delete unpinned items after this long (0 = keep forever); each feed can change its own in the apps' settings, guests only up to this")
 	maxMB := fs.Int64("max-mb", envInt("FETCH_MAX_MB", 500), "largest accepted upload in MB")
 	mode := fs.String("mode", envOr("FETCH_MODE", modeInvite), "who may make their own space here: private, invite (with a code from `fetch invite`) or public")
 	spaceMB := fs.Int64("space-mb", envInt("FETCH_SPACE_MB", 500), "storage for each space you hand out, in MB (0 = no limit)")
@@ -120,7 +120,7 @@ func runServe(args []string) {
 	}
 	fmt.Printf("  token  %s\n", s.ownerToken)
 	if s.opts.ttl > 0 {
-		fmt.Printf("  unpinned items are deleted after %s\n", s.opts.ttl)
+		fmt.Printf("  unpinned items are deleted after %s unless a feed chooses otherwise\n", s.opts.ttl)
 	}
 	limit := "no storage limit"
 	if s.opts.spaceMB > 0 {
@@ -154,6 +154,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/invites", s.ownerOnly(s.handleListInvites))
 	mux.HandleFunc("DELETE /api/invites/{code}", s.ownerOnly(s.handleRevokeInvite))
 	mux.HandleFunc("GET /api/info", s.auth(s.handleInfo))
+	mux.HandleFunc("PUT /api/settings", s.auth(s.handleSettings))
 	mux.HandleFunc("GET /api/vault", s.auth(s.handleVault))
 	mux.HandleFunc("PUT /api/vault", s.auth(s.handleSetVault))
 	mux.HandleFunc("DELETE /api/vault", s.auth(s.handleResetVault))
@@ -244,16 +245,95 @@ func (s *server) ownerOnly(next spaceHandler) http.HandlerFunc {
 
 func (s *server) handleInfo(w http.ResponseWriter, r *http.Request, sp *space) {
 	used, _ := sp.store.Usage()
+	_, custom := sp.store.Keep()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":    version,
-		"format":     formatVersion,
-		"ttl_hours":  s.opts.ttl.Hours(),
-		"max_mb":     s.opts.maxUpload >> 20,
-		"owner":      sp.owner,
-		"mode":       s.opts.mode,
-		"limit_mb":   sp.limit >> 20,
-		"used_bytes": used,
+		"version":           version,
+		"format":            formatVersion,
+		"ttl_hours":         s.keepFor(sp).Hours(), // what applies to this space; 0 = forever
+		"ttl_default_hours": s.opts.ttl.Hours(),
+		"ttl_max_hours":     s.maxKeep(sp).Hours(), // 0 = no limit
+		"ttl_custom":        custom,
+		"max_mb":            s.opts.maxUpload >> 20,
+		"owner":             sp.owner,
+		"mode":              s.opts.mode,
+		"limit_mb":          sp.limit >> 20,
+		"used_bytes":        used,
 	})
+}
+
+// maxKeep is the longest a space may keep unpinned items; 0 = no limit. The
+// host's own feed can keep anything; a guest space can't keep things longer
+// than the hub's -ttl, so whoever runs the hub stays in charge of its disk.
+func (s *server) maxKeep(sp *space) time.Duration {
+	if sp.owner {
+		return 0
+	}
+	return s.opts.ttl
+}
+
+// keepFor is how long unpinned items in this space stay before they are
+// deleted for good; 0 = until someone deletes them.
+func (s *server) keepFor(sp *space) time.Duration {
+	d, ok := sp.store.Keep()
+	if !ok {
+		return s.opts.ttl
+	}
+	if max := s.maxKeep(sp); max > 0 && (d == 0 || d > max) {
+		return max // the hub's limit went down since this was chosen
+	}
+	return d
+}
+
+// handleSettings changes how long unpinned items stay in this space:
+// {"ttl_hours": 72}, {"ttl_hours": 0} for forever, {"ttl_hours": null} for
+// the hub's default. Anything already older than the new time goes at once.
+func (s *server) handleSettings(w http.ResponseWriter, r *http.Request, sp *space) {
+	var body struct {
+		TTLHours *float64 `json:"ttl_hours"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		http.Error(w, "expected JSON like {\"ttl_hours\": 72}", http.StatusBadRequest)
+		return
+	}
+	var keep *time.Duration
+	if body.TTLHours != nil {
+		h := *body.TTLHours
+		if h < 0 || h > 100*365*24 || (h > 0 && h < 1.0/60) {
+			http.Error(w, "ttl_hours has to be 0 (keep forever) or at least one minute", http.StatusBadRequest)
+			return
+		}
+		d := time.Duration(h * float64(time.Hour)).Round(time.Second)
+		if max := s.maxKeep(sp); max > 0 && (d == 0 || d > max) {
+			http.Error(w, fmt.Sprintf("This hub keeps things for at most %s.", humanDuration(max)), http.StatusForbidden)
+			return
+		}
+		keep = &d
+	}
+	if err := sp.store.SetKeep(keep); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if d := s.keepFor(sp); d > 0 {
+		if _, err := sp.store.Expire(d); err != nil {
+			log.Printf("expiry failed: %v", err)
+		}
+	}
+	sp.broadcast()
+	s.handleInfo(w, r, sp)
+}
+
+// humanDuration says 7 days, 36 hours or 30 minutes.
+func humanDuration(d time.Duration) string {
+	switch {
+	case d >= 48*time.Hour && d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%d days", d/(24*time.Hour))
+	case d >= 2*time.Hour:
+		return fmt.Sprintf("%d hours", int(d.Round(time.Hour)/time.Hour))
+	case d == time.Hour:
+		return "1 hour"
+	default:
+		return fmt.Sprintf("%d minutes", int(d.Round(time.Minute)/time.Minute))
+	}
 }
 
 // The vault is just the fingerprint of the key the devices share. It tells a
@@ -503,13 +583,15 @@ func (s *server) tidy() {
 			}
 		}
 	}
-	if s.opts.ttl > 0 {
-		for _, sp := range append(s.reg.all(), s.owner) {
-			if n, err := sp.store.Expire(s.opts.ttl); err != nil {
-				log.Printf("expiry failed: %v", err)
-			} else if n > 0 {
-				sp.broadcast()
-			}
+	for _, sp := range append(s.reg.all(), s.owner) {
+		d := s.keepFor(sp)
+		if d <= 0 {
+			continue
+		}
+		if n, err := sp.store.Expire(d); err != nil {
+			log.Printf("expiry failed: %v", err)
+		} else if n > 0 {
+			sp.broadcast()
 		}
 	}
 	if err := s.reg.save(); err != nil {

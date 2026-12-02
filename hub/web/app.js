@@ -790,16 +790,72 @@ $('leave').addEventListener('click', async () => {
 
 const mb = (n) => (n / 1048576).toFixed(n < 10 * 1048576 ? 1 : 0) + ' MB';
 
-async function loadInfo() {
-  const info = await (await api('/api/info')).json();
-  const h = info.ttl_hours;
-  let policy = h > 0
-    ? 'Unpinned items delete themselves after ' + (h >= 48 ? Math.round(h / 24) + ' days' : Math.round(h) + ' hours')
-    : 'Items stay until you delete them';
-  if (info.limit_mb > 0) policy += ' · ' + mb(info.used_bytes || 0) + ' of ' + info.limit_mb + ' MB used';
-  $('policy').textContent = policy;
+// How long unpinned items stay: the choices offered, in hours (0 = forever).
+const keepChoices = [1, 24, 72, 168, 336, 720, 2160, 8760, 0];
+
+function keepLabel(h) {
+  if (h <= 0) return 'never';
+  if (h < 1) return Math.round(h * 60) + ' minutes';
+  if (h === 8760) return '1 year';
+  if (h >= 48 && h % 24 === 0) return h / 24 + ' days';
+  if (h === 24) return '1 day';
+  return Math.round(h) + (Math.round(h) === 1 ? ' hour' : ' hours');
+}
+
+function paintKeep(info) {
+  const sel = $('keep');
+  const now = info.ttl_hours || 0;
+  const can = 'ttl_custom' in info; // older hubs can't change it
+  const max = info.ttl_max_hours || 0;
+  const def = can ? info.ttl_default_hours || 0 : now;
+  sel.disabled = !can;
+  if (!can) sel.title = 'Update the hub to change this here';
+  const hours = keepChoices.filter((h) => !max || (h > 0 && h <= max));
+  if (!hours.includes(now)) hours.push(now);
+  if (!hours.includes(def) && (!max || (def > 0 && def <= max))) hours.push(def);
+  hours.sort((a, b) => (a || Infinity) - (b || Infinity));
+  sel.replaceChildren(...hours.map((h) => el('option', {
+    value: String(h),
+    text: keepLabel(h) + (h === def ? ' (hub default)' : ''),
+  })));
+  sel.value = String(now);
+  sel.dataset.now = String(now);
+}
+
+$('keep').addEventListener('change', async () => {
+  const sel = $('keep');
+  const h = Number(sel.value);
+  const was = Number(sel.dataset.now);
+  if (h > 0 && (was === 0 || h < was)) {
+    const n = items.filter((i) => !i.pinned && Date.now() - i.created > h * 3600e3).length;
+    if (n && !confirm(n + ' unpinned item' + (n === 1 ? ' is' : 's are') + ' older than ' + keepLabel(h) + ' and will be deleted for good right away, on every device.')) {
+      sel.value = String(was);
+      return;
+    }
+  }
+  try {
+    const res = await api('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl_hours: h }),
+    });
+    paintInfo(await res.json());
+    toast(h > 0 ? 'Unpinned items now stay ' + keepLabel(h) : 'Unpinned items now stay until you delete them');
+  } catch (e) {
+    sel.value = String(was);
+    fail(e);
+  }
+});
+
+function paintInfo(info) {
+  paintKeep(info);
+  $('usage').textContent = info.limit_mb > 0 ? ' · ' + mb(info.used_bytes || 0) + ' of ' + info.limit_mb + ' MB used' : '';
   $('hostLine').hidden = !(info.owner && info.mode && info.mode !== 'private');
   $('leaveWrap').hidden = !!desktop || info.owner !== false;
+}
+
+async function loadInfo() {
+  paintInfo(await (await api('/api/info')).json());
 }
 
 async function start() {

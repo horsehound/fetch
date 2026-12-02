@@ -42,6 +42,71 @@ enum HubError: LocalizedError {
     }
 }
 
+/// How long unpinned items stay on the hub before they are deleted for good.
+/// One setting for the whole feed, kept on the hub. Hours; 0 = until deleted.
+struct Retention: Equatable {
+    var hours: Double
+    var defaultHours: Double
+    /// The longest this hub allows; 0 = no limit.
+    var maxHours: Double
+    /// Hubs from before this setting only report it.
+    var adjustable: Bool
+
+    static let standard: [Double] = [1, 24, 72, 168, 336, 720, 2160, 8760, 0]
+
+    init(hours: Double, defaultHours: Double, maxHours: Double, adjustable: Bool) {
+        self.hours = hours
+        self.defaultHours = defaultHours
+        self.maxHours = maxHours
+        self.adjustable = adjustable
+    }
+
+    /// Reads the hub's /api/info answer.
+    init(json data: Data) throws {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw HubError.server(0, "The hub's answer didn't make sense.")
+        }
+        let hours = (json["ttl_hours"] as? NSNumber)?.doubleValue ?? 0
+        self.init(hours: hours,
+                  defaultHours: (json["ttl_default_hours"] as? NSNumber)?.doubleValue ?? hours,
+                  maxHours: (json["ttl_max_hours"] as? NSNumber)?.doubleValue ?? 0,
+                  adjustable: json["ttl_custom"] != nil)
+    }
+
+    /// The usual choices this hub allows, plus the current one and the default; "never" last.
+    var choices: [Double] {
+        let allowed = { (h: Double) in maxHours <= 0 || (h > 0 && h <= maxHours) }
+        var out = Retention.standard.filter(allowed)
+        if !out.contains(hours) { out.append(hours) }
+        if !out.contains(defaultHours) && allowed(defaultHours) { out.append(defaultHours) }
+        return out.sorted { ($0 <= 0 ? .infinity : $0) < ($1 <= 0 ? .infinity : $1) }
+    }
+
+    /// How many of these items would go at once if `newHours` were chosen.
+    func wouldDelete(_ items: [Item], newHours: Double, now: Date = Date()) -> Int {
+        if newHours <= 0 || (hours > 0 && newHours >= hours) { return 0 }
+        let cutoff = now.timeIntervalSince1970 * 1000 - newHours * 3_600_000
+        return items.filter { !$0.pinned && $0.created < cutoff }.count
+    }
+
+    /// "never", "1 hour", "3 days", "1 year".
+    static func label(_ hours: Double) -> String {
+        switch hours {
+        case ...0: return "never"
+        case ..<1: return "\(Int((hours * 60).rounded())) minutes"
+        case 8760: return "1 year"
+        case 24: return "1 day"
+        case 48... where hours.truncatingRemainder(dividingBy: 24) == 0: return "\(Int(hours / 24)) days"
+        default:
+            let h = Int(hours.rounded())
+            return h == 1 ? "1 hour" : "\(h) hours"
+        }
+    }
+
+    /// "Never" or "After 7 days".
+    static func phrase(_ hours: Double) -> String { hours <= 0 ? "Never" : "After \(label(hours))" }
+}
+
 struct HubClient {
     let base: URL
     let token: String
@@ -293,5 +358,22 @@ struct HubClient {
 
     func clearUnpinned() async throws {
         _ = try await send(request("api/items", method: "DELETE"))
+    }
+
+    // MARK: how long things stay
+
+    func retention() async throws -> Retention {
+        try Retention(json: try await send(request("api/info")))
+    }
+
+    /// Changes how long unpinned items stay, for every device on this feed; 0 = until deleted.
+    func setRetention(hours: Double) async throws -> Retention {
+        var req = request("api/settings", method: "PUT")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            return try Retention(json: try await send(req, body: try JSONSerialization.data(withJSONObject: ["ttl_hours": hours])))
+        } catch HubError.server(let code, _) where code == 404 || code == 405 {
+            throw HubError.server(code, "Update the hub to change this.")
+        }
     }
 }

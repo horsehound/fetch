@@ -10,6 +10,7 @@ import android.os.PersistableBundle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -38,6 +40,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +81,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.horsehound.fetch.FeedModel
 import com.horsehound.fetch.HubConfig
 import com.horsehound.fetch.HubError
+import com.horsehound.fetch.Retention
 import com.horsehound.fetch.Seal
 import kotlinx.coroutines.launch
 
@@ -280,6 +286,10 @@ private fun ColumnScope.Paired(model: FeedModel, onClose: () -> Unit) {
     )
 
     Spacer(Modifier.height(6.dp))
+    Heading("Delete unpinned items")
+    KeepSetting(model)
+
+    Spacer(Modifier.height(6.dp))
     Heading("Add a device")
     if (!showLink || pairing == null) {
         Button(onClick = { showLink = true }) { Text("Show pairing code") }
@@ -349,6 +359,108 @@ private fun ColumnScope.Paired(model: FeedModel, onClose: () -> Unit) {
                 }
             },
             onDismiss = { confirmStartOver = false },
+        )
+    }
+}
+
+/** "Never" or "After 7 days". */
+private fun keepPhrase(hours: Double) = if (hours <= 0) "Never" else "After ${Retention.label(hours)}"
+
+/**
+ * How long unpinned items stay on the hub. It is one setting for the whole
+ * feed, kept on the hub, so every device sees the same.
+ */
+@Composable
+private fun KeepSetting(model: FeedModel) {
+    val scope = rememberCoroutineScope()
+    var retention by remember { mutableStateOf<Retention?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var confirm by remember { mutableStateOf<Pair<Double, Int>?>(null) }
+
+    LaunchedEffect(model.config.token) {
+        retention = model.retention()
+        loaded = true
+    }
+
+    fun save(hours: Double) {
+        scope.launch {
+            saving = true
+            failure = null
+            model.setRetention(hours)
+                .onSuccess { retention = it }
+                .onFailure { failure = it.message }
+            saving = false
+        }
+    }
+
+    fun choose(hours: Double) {
+        open = false
+        val current = retention ?: return
+        if (hours == current.hours) return
+        val doomed = current.wouldDelete(model.items, hours)
+        if (doomed > 0) confirm = hours to doomed else save(hours)
+    }
+
+    val r = retention
+    if (r == null) {
+        if (loaded) Note("Couldn't ask the hub right now.") else CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+        return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box {
+            OutlinedButton(onClick = { open = true }, enabled = r.adjustable && !saving) {
+                Text(keepPhrase(r.hours))
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                for (h in r.choices) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                keepPhrase(h) + if (h == r.defaultHours) " (hub default)" else "",
+                                color = if (h == r.hours) Theme.lime else MaterialTheme.colorScheme.onSurface,
+                            )
+                        },
+                        onClick = { choose(h) },
+                    )
+                }
+            }
+        }
+        if (saving) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+    }
+    Note(
+        buildString {
+            append("Pinned items always stay. Deleted items are gone for good, on every device.")
+            if (r.maxHours > 0) append(" This hub keeps things for at most ${Retention.label(r.maxHours)}.")
+            if (!r.adjustable) append(" Update the hub to change this here.")
+        },
+    )
+    failure?.let { Problem(it) }
+
+    confirm?.let { (hours, count) ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Delete $count old item${if (count == 1) "" else "s"}?") },
+            text = {
+                Text(
+                    "$count unpinned item${if (count == 1) " is" else "s are"} older than ${Retention.label(hours)} " +
+                        "and will be deleted for good right away, on every device.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirm = null
+                        save(hours)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("Delete and change") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
     }
 }

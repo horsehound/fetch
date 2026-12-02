@@ -193,6 +193,32 @@ class FeedModel(private val app: Application) : AndroidViewModel(app) {
         return setUp(pairing.hub, pairing.token, startOver = true)
     }
 
+    // ---- how long things stay ----
+
+    /** What the hub says about how long unpinned items stay, or null if it can't be asked. */
+    suspend fun retention(): Retention? = try {
+        client?.retention()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Changes it for every device on this feed. Returns the new setting, or an error to show. */
+    suspend fun setRetention(hours: Double): Result<Retention> {
+        val client = client ?: return Result.failure(HubError.NotSetUp())
+        return try {
+            val r = client.setRetention(hours)
+            flash(if (hours > 0) "Unpinned items now stay ${Retention.label(hours)}" else "Unpinned items now stay until you delete them")
+            refresh()
+            Result.success(r)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun unpair() {
         stop()
         apply(config.copy(server = "", token = "", key = ""))

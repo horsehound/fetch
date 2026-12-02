@@ -15,12 +15,17 @@ struct SettingsView: View {
     @State private var showAddDevice = false
     @State private var confirmUnpair = false
     @State private var confirmStartOver = false
+    @State private var retention: Retention?
+    @State private var retentionLoaded = false
+    @State private var savingRetention = false
+    @State private var shorten: (hours: Double, count: Int)?
 
     var body: some View {
         NavigationStack {
             Form {
                 if let pairing = model.config.pairing {
                     paired(pairing)
+                    keepSection
                 } else {
                     unpaired
                 }
@@ -55,6 +60,17 @@ struct SettingsView: View {
                 }
             }
             .onAppear { device = model.config.device }
+            .task(id: model.config.token) {
+                retention = nil
+                retentionLoaded = false
+                guard model.config.pairing != nil else { return }
+                retention = await model.retention()
+                retentionLoaded = true
+            }
+            .confirmationDialog(shortenTitle, isPresented: Binding(get: { shorten != nil }, set: { if !$0 { shorten = nil } }),
+                                titleVisibility: .visible, presenting: shorten) { pending in
+                Button("Delete and change", role: .destructive) { saveRetention(pending.hours) }
+            }
             .sheet(isPresented: $showAddDevice) {
                 AddDeviceView().environmentObject(model)
             }
@@ -85,6 +101,72 @@ struct SettingsView: View {
             Text("Hub")
         } footer: {
             Text("End-to-end encrypted: everything is encrypted on your devices, and the hub only stores scrambled data. Every paired device shows the same key.")
+        }
+    }
+
+    // MARK: how long things stay
+
+    @ViewBuilder private var keepSection: some View {
+        Section {
+            if let retention {
+                Picker("Delete", selection: Binding(get: { retention.hours }, set: { chooseRetention($0) })) {
+                    ForEach(retention.choices, id: \.self) { h in
+                        Text(Retention.phrase(h) + (h == retention.defaultHours ? " (hub default)" : "")).tag(h)
+                    }
+                }
+                .disabled(!retention.adjustable || savingRetention)
+            } else if retentionLoaded {
+                Text("Couldn't ask the hub right now.").foregroundStyle(Theme.muted)
+            } else {
+                HStack {
+                    Text("Delete")
+                    Spacer()
+                    ProgressView()
+                }
+            }
+        } header: {
+            Text("Unpinned items")
+        } footer: {
+            Text(keepFooter)
+        }
+    }
+
+    private var keepFooter: String {
+        var text = "Pinned items always stay. Deleted items are gone for good, on every device."
+        if let retention {
+            if retention.maxHours > 0 { text += " This hub keeps things for at most \(Retention.label(retention.maxHours))." }
+            if !retention.adjustable { text += " Update the hub to change this here." }
+        }
+        return text
+    }
+
+    private var shortenTitle: String {
+        guard let shorten else { return "" }
+        let things = shorten.count == 1 ? "1 unpinned item is" : "\(shorten.count) unpinned items are"
+        return "\(things) older than \(Retention.label(shorten.hours)) and will be deleted for good right away, on every device."
+    }
+
+    private func chooseRetention(_ hours: Double) {
+        guard let current = retention, hours != current.hours else { return }
+        let doomed = current.wouldDelete(model.items, newHours: hours)
+        if doomed > 0 {
+            shorten = (hours, doomed)
+        } else {
+            saveRetention(hours)
+        }
+    }
+
+    private func saveRetention(_ hours: Double) {
+        shorten = nil
+        savingRetention = true
+        failure = nil
+        Task {
+            defer { savingRetention = false }
+            do {
+                retention = try await model.setRetention(hours: hours)
+            } catch {
+                failure = error.localizedDescription
+            }
         }
     }
 
